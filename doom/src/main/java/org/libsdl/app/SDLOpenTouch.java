@@ -107,6 +107,7 @@ public class SDLOpenTouch
 
     public static void RunApplication(Activity activity, Intent intent, float displayWidth, float displayHeight)
     {
+        boolean isFirstRun = intent.getBooleanExtra("first_run", false);
         String args = intent.getStringExtra("args");
         if (args == null)
             args = "";
@@ -116,6 +117,18 @@ public class SDLOpenTouch
         // the game was launched in.
         fbWidth = (int) Math.max(displayWidth, displayHeight);
         fbHeight = (int) Math.min(displayWidth, displayHeight);
+
+        if (isFirstRun && fbWidth > 0 && fbHeight > 0) {
+            double w = (double) fbWidth;
+            double h = (double) fbHeight;
+            double diagonal = Math.hypot(w, h); // sqrt(w^2 + h^2)
+            // Эталонный диагональный FOV 106° (даёт 90° на 4:3, ~96° на 16:9 и ~100° на 20:9)
+            double targetDiagFovRad = Math.toRadians(106.0);
+            double horFovRad = 2.0 * Math.atan(Math.tan(targetDiagFovRad / 2.0) * (w / diagonal));
+            int optimalHorFov = (int) Math.round(Math.toDegrees(horFovRad));
+            optimalHorFov = Math.max(75, Math.min(115, optimalHorFov));
+            args += " +set fov " + optimalHorFov;
+        }
 
         // Force emileb's GLES backend: the default (1 = Vulkan) cannot host
         // the GL-drawn touch controls, which render inside the engine's

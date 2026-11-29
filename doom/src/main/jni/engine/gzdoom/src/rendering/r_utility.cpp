@@ -277,14 +277,6 @@ void R_SetWindow (FRenderViewpoint &viewpoint, FViewWindow &viewwindow, int wind
 	}
 
 	DAngle fov = viewpoint.FieldOfView;
-
-	// For widescreen displays, increase the FOV so that the middle part of the
-	// screen that would be visible on a 4:3 display has the requested FOV.
-	if (viewwindow.centerxwide != viewwindow.centerx)
-	{ // centerxwide is what centerx would be if the display was not widescreen
-		fov = DAngle::fromRad(2 * atan(viewwindow.centerx * tan(fov.Radians()/2) / double(viewwindow.centerxwide)));
-		if (fov > DAngle::fromDeg(170.)) fov =  DAngle::fromDeg(170.);
-	}
 	viewwindow.FocalTangent = tan(fov.Radians() / 2);
 }
 

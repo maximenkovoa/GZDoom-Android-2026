@@ -382,16 +382,8 @@ sector_t* RenderView(player_t* player)
 		NoInterpolateView = saved_niv;
 
 		// now render the main view
-		float fovratio;
 		float ratio = r_viewwindow.WidescreenRatio;
-		if (r_viewwindow.WidescreenRatio >= 1.3f)
-		{
-			fovratio = 1.333333f;
-		}
-		else
-		{
-			fovratio = ratio;
-		}
+		float fovratio = ratio;
 
 		screen->ImageTransitionScene(true); // Only relevant for Vulkan.
 

@@ -186,12 +186,18 @@ class LaunchState(private val activity: Activity) {
         // to the launcher (see MainScreen's PLAY-route effect).
         com.msa.freedoom.ui.stats.StatsStore.recordLaunch(activity)
 
+        val isFirstGameLaunch = AppSettings.getBoolOption(activity, "is_first_launch", true)
+        if (isFirstGameLaunch) {
+            AppSettings.setBoolOption(activity, "is_first_launch", false)
+        }
+
         val intent = Intent(activity, Game::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
             putExtra("res_div", AppSettings.getIntOption(activity, "gzdoom_res_div", 1))
             putExtra("game_path", baseDir)
             putExtra("game", "com.msa.freedoom")
+            putExtra("first_run", isFirstGameLaunch)
             putExtra("args", buildLaunchArgs(game.iwadArgs, buildModArgs(selectedMods) + goreArgs + engineArgs, extraArgs, baseDir))
         }
         activity.startActivity(intent)
