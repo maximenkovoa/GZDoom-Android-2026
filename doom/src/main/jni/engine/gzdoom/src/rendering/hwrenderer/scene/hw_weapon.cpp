@@ -37,6 +37,7 @@
 #include "flatvertices.h"
 #include "hw_lightbuffer.h"
 #include "hw_renderstate.h"
+#include "hw_viewpointbuffer.h"
 
 #include "vm.h"
 
@@ -115,14 +116,33 @@ void HWDrawInfo::DrawPlayerSprites(bool hudModelStep, FRenderState &state)
 {
 	auto oldlightmode = lightmode;
 	if (!hudModelStep && isSoftwareLighting(oldlightmode)) SetFallbackLightMode();	// Software lighting cannot handle 2D content.
-	for (auto &hudsprite : hudsprites)
+	if (hudModelStep)
 	{
-		if ((!!hudsprite.mframe) == hudModelStep)
-			DrawPSprite(&hudsprite, state);
+		// Расчёт вьюпорта для 3d оружия, чтобы 3d модель не растягивалась по горизонтали
+		const auto &bounds = screen->mSceneViewport;
+		const float curAspect = (bounds.height > 0) ? ((float)bounds.width / (float)bounds.height) : (16.0f / 9.0f);
+		// Задаём узкий ГОРИЗОНТАЛЬНЫЙ FOV для 3D-оружия (80° — стандарт Viewmodel FOV).
+		const float targetHudHorFov = 80.0f;
+		const float radHorHalf = (targetHudHorFov * 0.5f) * (float)(M_PI / 180.0);
+		const float fixedVertFov = 2.0f * atanf(tanf(radHorHalf) / curAspect) * (float)(180.0 / M_PI);
+		HWViewpointUniforms hudVP = VPUniforms;
+		hudVP.mProjectionMatrix.loadIdentity();
+		hudVP.mProjectionMatrix.perspective(fixedVertFov, curAspect, 1.0f, 65536.0f);
+		screen->mViewpoints->SetViewpoint(state, &hudVP);
 	}
+
+	for (auto &hudsprite : hudsprites) {
+		if ((!!hudsprite.mframe) == hudModelStep) {
+			DrawPSprite(&hudsprite, state);
+		}
+	}
+	if (hudModelStep) {
+		// Возвращаем исходную матрицу проекции сцены
+		screen->mViewpoints->Bind(state, vpIndex);
+	}
+
 	lightmode = oldlightmode;
 }
-
 
 //==========================================================================
 //
