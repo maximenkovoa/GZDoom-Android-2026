@@ -461,41 +461,123 @@ bool HWSprite::CalculateVertices(HWDrawInfo* di, FVector3* v, DVector3* vp)
 	// [Nash] check for special sprite drawing modes
 	if (drawWithXYBillboard || drawBillboardFacingCamera || isWallSprite)
 	{
+		const bool useFloorPivot = (actor != nullptr && !isWallSprite && !doRoll);
+		const float pivotX = (useFloorPivot) ? x : center.X;
+		const float pivotY = (useFloorPivot) ? y : center.Y;
+		float pivotZ = center.Z;
+		if (useFloorPivot)
+		{
+			float localPivotZ = fabs(z1 - z2) * 0.37f; // Центр поворота актора по вертикальной оси Z без учёта высоты пола/полёта/динамического лифта
+			/* Привязка Z центра поворота к сетке с шагом 8 юнитов, чтобы решить проблемы с возможными
+			неправильными вертикальными оффсетами текстур (например, у TGRNA0 и TGRNB0 в doom2.wad) */
+			localPivotZ = floorf(localPivotZ / 8.0f) * 8.0f;
+			pivotZ = z + localPivotZ; // Вертикальный центр поворота в мировых юнитах
+		}
+
+		const float rawPitch = HWAngles.Pitch.Degrees();
+		float pitchDeg = (rawPitch < 0.0f)
+			? clamp<float>(rawPitch * (25.0f / 90.0f), -25.0f, 0.0f)
+			: clamp<float>(rawPitch * (36.0f / 90.0f), 0.0f, 36.0f);
+
+		// Плавная поправка по высоте относительно уровня глаз игрока (vp->Z)
+		if (useFloorPivot)
+		{
+			float heightFactor = 0.0f;
+			const float zLow = min(z1, z2);
+			const float zHigh = max(z1, z2);
+			const float playerCamZ = (float)vp->Z;
+			const float invTransitionZone = 1.0f / 12.0f;
+			if (pitchDeg < 0.0f) {
+				// Взгляд вверх: плавный наклон только если основание спрайта выше камеры игрока
+				heightFactor = clamp<float>((zLow - playerCamZ) * invTransitionZone, 0.0f, 1.0f);
+			} else if (pitchDeg > 0.0f) {
+				// Взгляд вниз: плавный наклон только если макушка спрайта ниже камеры игрока
+				heightFactor = clamp<float>((playerCamZ - zHigh) * invTransitionZone, 0.0f, 1.0f);
+			}
+			pitchDeg *= heightFactor;
+		}
+
+		// Учёт флагов, запрещающих разворот на позицию игрока
+		bool facePlayerPos = !isWallSprite;
+		if (!hw_force_cambbpref) {
+			if (actor && (actor->renderflags2 & RF2_BILLBOARDNOFACECAMERA)) facePlayerPos = false;
+			else if (particle && (particle->flags & SPF_NOFACECAMERA)) facePlayerPos = false;
+		}
+
+		// Базовые координаты 4 углов спрайта
+		FVector3 p0(x1, z1, y1);
+		FVector3 p1(x2, z1, y2);
+		FVector3 p2(x1, z2, y1);
+		FVector3 p3(x2, z2, y2);
+
+		// Направление горизонтальной оси спрайта (ось, вокруг которой он наклоняется вверх/вниз)
+		float tiltAxisX, tiltAxisZ;
+
+		if (facePlayerPos)
+		{
+			// Вектор в плоскости XY от позиции игрока (vp->X, vp->Y) к объекту (pivotX, pivotY)
+			float dx = pivotX - (float)vp->X;
+			float dy = pivotY - (float)vp->Y;
+			float dist = sqrt(dx * dx + dy * dy);
+
+			float dirX, dirY;
+			if (dist > 0.0001f)
+			{
+				dirX = dx / dist;
+				dirY = dy / dist;
+			}
+			else
+			{
+				// Если игрок стоит ровно в центре координат объекта, берём направление взгляда камеры
+				dirX = (float)di->Viewpoint.ViewVector.X;
+				dirY = (float)di->Viewpoint.ViewVector.Y;
+			}
+
+			// Перестраивание горизонтальных координат вершин строго перпендикулярно вектору (dirX, dirY),
+			// полностью игнорируя горизонтальный поворот камеры (Yaw), как в чистом Y-billboard,
+			// но ориентируя спрайт лицом строго на позицию игрока.
+			// В Process: x1 = x - viewvecY * leftfac, y1 = y + viewvecX * leftfac
+			float vvx = (float)di->Viewpoint.ViewVector.X;
+			float vvy = (float)di->Viewpoint.ViewVector.Y;
+			float leftfac = -(x1 - x) * vvy + (y1 - y) * vvx;
+			float rightfac = -(x2 - x) * vvy + (y2 - y) * vvx;
+
+			p0.X = x - dirY * leftfac;  p0.Z = y + dirX * leftfac;
+			p1.X = x - dirY * rightfac; p1.Z = y + dirX * rightfac;
+			p2.X = p0.X;                p2.Z = p0.Z;
+			p3.X = p1.X;                p3.Z = p1.Z;
+
+			// Ось наклона совпадает с шириной перестроенного спрайта: (-dirY, 0, dirX)
+			tiltAxisX = -dirY;
+			tiltAxisZ = dirX;
+		}
+		else
+		{
+			float angleRad = (FAngle::fromDeg(270.) - HWAngles.Yaw).Radians();
+			tiltAxisX = -sin(angleRad);
+			tiltAxisZ = cos(angleRad);
+		}
+
 		mat.MakeIdentity();
-		mat.Translate(center.X, center.Z, center.Y); // move to sprite center
-		mat.Scale(1.0, 1.0/pixelstretch, 1.0);	// unstretch sprite by level aspect ratio
+		mat.Translate(pivotX, pivotZ, pivotY); // перенос в стабильный центр объекта
+		mat.Scale(1.0, 1.0 / pixelstretch, 1.0); // снятие растяжения пикселей уровня
 
 		// [MC] Sprite offsets.
 		if (!offset.isZero())
 			HandleSpriteOffsets(&mat, &HWAngles, &offset, true);
 
-		// Order of rotations matters. Perform yaw rotation (Y, face camera) before pitch (X, tilt up/down).
-		if (drawBillboardFacingCamera && !isWallSprite)
-		{
-			// [CMB] Rotate relative to camera XY position, not just camera direction,
-			// which is nicer in VR
-			float xrel = center.X - vp->X;
-			float yrel = center.Y - vp->Y;
-			float absAngleDeg = atan2(-yrel, xrel) * (180 / M_PI);
-			float counterRotationDeg = 270. - HWAngles.Yaw.Degrees(); // counteracts existing sprite rotation
-			float relAngleDeg = counterRotationDeg + absAngleDeg;
-
-			mat.Rotate(0, 1, 0, relAngleDeg);
-		}
-
 		// [fgsfds] calculate yaw vectors
 		float rollDegrees = doRoll ? Angles.Roll.Degrees() : 0;
-		float angleRad = (FAngle::fromDeg(270.) - HWAngles.Yaw).Radians();
+		float rollAxisX = tiltAxisZ;
+		float rollAxisZ = -tiltAxisX;
 
-		// [fgsfds] Rotate the sprite about the sight vector (roll) 
+		// [fgsfds] Rotate the sprite about the sight vector (roll)
 		if (isWallSprite)
 		{
 			float yawvecX = Angles.Yaw.Cos();
 			float yawvecY = Angles.Yaw.Sin();
-			mat.Rotate(0, 1, 0, 0);
 			if (drawRollSpriteActor)
 			{
-
 				if (useOffsets) mat.Translate(xx, zz, yy);
 				mat.Rotate(yawvecX, 0, yawvecY, rollDegrees);
 				if (useOffsets) mat.Translate(-xx, -zz, -yy);
@@ -506,26 +588,24 @@ bool HWSprite::CalculateVertices(HWDrawInfo* di, FVector3* v, DVector3* vp)
 			if (useOffsets) mat.Translate(xx, zz, yy);
 			if (drawWithXYBillboard)
 			{
-				mat.Rotate(-sin(angleRad), 0, cos(angleRad), -HWAngles.Pitch.Degrees());
+				mat.Rotate(tiltAxisX, 0, tiltAxisZ, -pitchDeg);
 			}
-			mat.Rotate(cos(angleRad), 0, sin(angleRad), rollDegrees);
+			mat.Rotate(rollAxisX, 0, rollAxisZ, rollDegrees);
 			if (useOffsets) mat.Translate(-xx, -zz, -yy);
 		}
 		else if (drawWithXYBillboard)
 		{
-			// Rotate the sprite about the vector starting at the center of the sprite
-			// triangle strip and with direction orthogonal to where the player is looking
-			// in the x/y plane.
-			mat.Rotate(-sin(angleRad), 0, cos(angleRad), -HWAngles.Pitch.Degrees());
+			// Наклон спрайта строго на игрока вокруг его собственной горизонтальной оси ширины
+			mat.Rotate(tiltAxisX, 0, tiltAxisZ, -pitchDeg);
 		}
 
-		mat.Scale(1.0, pixelstretch, 1.0);	// stretch sprite by level aspect ratio
-		mat.Translate(-center.X, -center.Z, -center.Y); // retreat from sprite center
+		mat.Scale(1.0, pixelstretch, 1.0); // возвращение растяжения пикселей уровня
+		mat.Translate(-pivotX, -pivotZ, -pivotY); // возвращение из центра объекта
 
-		v[0] = mat * FVector3(x1, z1, y1);
-		v[1] = mat * FVector3(x2, z1, y2);
-		v[2] = mat * FVector3(x1, z2, y1);
-		v[3] = mat * FVector3(x2, z2, y2);
+		v[0] = mat * p0;
+		v[1] = mat * p1;
+		v[2] = mat * p2;
+		v[3] = mat * p3;
 	}
 	else // traditional "Y" billboard mode
 	{
